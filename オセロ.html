@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+<title>オセロ（リバーシ） - ブラウザ版</title>
+<style>
+  :root { --bg: #0c7f2e; --grid:#0a4d1f; }
+  html,body{height:100%;margin:0;background:#111;color:#eee;font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,"Apple Color Emoji","Segoe UI Emoji"}
+  .wrap{max-width:900px;margin:0 auto;padding:12px;display:flex;flex-direction:column;gap:12px}
+  h1{font-size:1.1rem;margin:0}
+  .toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  select,button{font-size:16px;padding:8px 10px;border-radius:10px;border:1px solid #333;background:#1c1c1c;color:#eee}
+  .board-wrap{aspect-ratio:1/1;width:100%;background:#222;border-radius:14px;padding:8px;box-shadow:inset 0 8px 24px rgba(0,0,0,.35)}
+  canvas{width:100%;height:100%;display:block;background:var(--bg);border-radius:10px}
+  .status{min-height:1.6em}
+  .footer{opacity:.75;font-size:.9rem}
+  @media (min-width:720px){.toolbar{justify-content:space-between}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>オセロ（リバーシ） - ブラウザ版</h1>
+  <div class="toolbar">
+    <div>
+      対戦相手：
+      <select id="opponent">
+        <option value="human">人間</option>
+        <option value="cpu" selected>CPU</option>
+      </select>
+    </div>
+    <div>
+      あなたの色：
+      <select id="humanColor">
+        <option value="1" selected>黒（先手）</option>
+        <option value="2">白（後手）</option>
+      </select>
+    </div>
+    <div>
+      難易度：
+      <select id="level">
+        <option value="1">かんたん</option>
+        <option value="2" selected>ふつう</option>
+        <option value="3">むずかしい</option>
+      </select>
+    </div>
+    <div style="flex:1"></div>
+    <button id="newGame">新しく始める</button>
+  </div>
+
+  <div class="board-wrap">
+    <canvas id="cv" width="800" height="800" aria-label="オセロ盤"></canvas>
+  </div>
+  <div class="status" id="status" aria-live="polite"></div>
+  <div class="footer">
+    PCはクリック、スマホはタップで着手。ホームページやnote記事からリンクすれば、PC/iPhoneのブラウザで遊べます。
+  </div>
+</div>
+
+<script>
+(() => {
+  const N = 8;
+  const EMPTY=0, BLACK=1, WHITE=2;
+  const dirs = [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
+
+  const cv = document.getElementById('cv');
+  const ctx = cv.getContext('2d');
+  const statusEl = document.getElementById('status');
+  const opponentSel = document.getElementById('opponent');
+  const humanColorSel = document.getElementById('humanColor');
+  const levelSel = document.getElementById('level');
+  const newBtn = document.getElementById('newGame');
+
+  let board, turn, vsCPU, humanColor, cpuColor, level;
+
+  function reset() {
+    board = Array.from({length:N}, _ => Array(N).fill(EMPTY));
+    board[3][3]=WHITE; board[3][4]=BLACK;
+    board[4][3]=BLACK; board[4][4]=WHITE;
+    turn = humanColor; // 人間の選択色を先手に
+    setStatus();
+    draw();
+    maybeAIMove();
+  }
+
+  function opponentOf(p){ return p===BLACK?WHITE:BLACK; }
+  function inBounds(r,c){ return r>=0 && r<N && c>=0 && c<N; }
+
+  function flipsForMove(r,c,player){
+    if(board[r][c]!==EMPTY) return [];
+    const opp = opponentOf(player);
+    const flips=[];
+    for(const [dr,dc] of dirs){
+      let nr=r+dr, nc=c+dc;
+      const line=[];
+      while(inBounds(nr,nc) && board[nr][nc]===opp){ line.push([nr,nc]); nr+=dr; nc+=dc; }
+      if(line.length && inBounds(nr,nc) && board[nr][nc]===player){ flips.push(...line); }
+    }
+    return flips;
+  }
+
+  function validMoves(player){
+    const ms=[];
+    for(let r=0;r<N;r++) for(let c=0;c<N;c++){
+      if(flipsForMove(r,c,player).length) ms.push([r,c]);
+    }
+    return ms;
+  }
+
+  function applyMove(r,c,player){
+    const flips = flipsForMove(r,c,player);
+    if(!flips.length) return false;
+    board[r][c]=player;
+    flips.forEach(([fr,fc]) => board[fr][fc]=player);
+    return true;
+  }
+
+  function score(){
+    let b=0,w=0; for(let r=0;r<N;r++) for(let c=0;c<N;c++){
+      if(board[r][c]===BLACK) b++; else if(board[r][c]===WHITE) w++;
+    } return {b,w};
+  }
+
+  function setStatus(msg){
+    if(msg){ statusEl.textContent=msg; return; }
+    const {b,w}=score();
+    const name = turn===BLACK? '黒' : '白';
+    statusEl.textContent = `黒: ${b}　白: ${w}　— ${name} の手番`;
+  }
+
+  function nextTurnWithPass(){
+    const me = turn;
+    const opp = opponentOf(me);
+    const oppMoves = validMoves(opp);
+    if(!oppMoves.length){
+      const meMoves = validMoves(me);
+      if(!meMoves.length){
+        const {b,w}=score();
+        if(b>w) setStatus(`ゲーム終了：黒 ${b} - 白 ${w} → 黒の勝ち`);
+        else if(w>b) setStatus(`ゲーム終了：黒 ${b} - 白 ${w} → 白の勝ち`);
+        else setStatus(`ゲーム終了：引き分け（黒 ${b} - 白 ${w}）`);
+        draw(true); return;
+      } else {
+        setStatus(`${opp===BLACK?'黒':'白'}は置ける場所がないためパス`);
+        draw(); maybeAIMove(); return; // 手番は変えない
+      }
+    } else {
+      turn = opp; setStatus(); draw(); maybeAIMove();
+    }
+  }
+
+  function handleClick(mx,my){
+    const rect = cv.getBoundingClientRect();
+    const x = (mx-rect.left) * (cv.width/rect.width);
+    const y = (my-rect.top)  * (cv.height/rect.height);
+    const cell = cv.width/N;
+    const c = Math.floor(x/cell), r = Math.floor(y/cell);
+    if(vsCPU && turn!==humanColor) return;
+    if(r<0||r>=N||c<0||c>=N) return;
+    if(applyMove(r,c,turn)){ draw(true); nextTurnWithPass(); }
+  }
+
+  cv.addEventListener('click', (e)=>handleClick(e.clientX,e.clientY));
+  cv.addEventListener('touchstart', (e)=>{ const t=e.changedTouches[0]; handleClick(t.clientX,t.clientY); e.preventDefault(); }, {passive:false});
+
+  function bestMove(player, difficulty){
+    const moves = validMoves(player);
+    if(!moves.length) return null;
+    const isCorner = (r,c)=> (r===0||r===7)&&(c===0||c===7);
+    const isX = (r,c)=> (r===1||r===6)&&(c===1||c===6);
+    if(difficulty===1){ return moves[Math.floor(Math.random()*moves.length)]; }
+    if(difficulty===2){
+      return moves.reduce((best,m)=>{
+        const f = flipsForMove(m[0],m[1],player).length;
+        if(!best || f>best.f) return {m,f};
+        return best;
+      }, null).m;
+    }
+    let best=null, bestScore=-1e9;
+    for(const [r,c] of moves){
+      const f = flipsForMove(r,c,player).length;
+      let s = f;
+      if(isCorner(r,c)) s+=1000;
+      if(isX(r,c)) s-=300;
+      if(r===0||r===7||c===0||c===7) s+=20;
+      if(s>bestScore){ bestScore=s; best=[r,c]; }
+    }
+    return best;
+  }
+
+  function maybeAIMove(){
+    if(!vsCPU) return;
+    if(turn!==cpuColor) return;
+    const moves = validMoves(cpuColor);
+    if(!moves.length) return;
+    setTimeout(()=>{
+      const m = bestMove(cpuColor, level) || moves[0];
+      if(m && applyMove(m[0],m[1],cpuColor)){ draw(true); nextTurnWithPass(); }
+    }, 160);
+  }
+
+  function draw(flash=false){
+    const W = cv.width, H = cv.height;
+    ctx.clearRect(0,0,W,H);
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--bg') || '#0c7f2e';
+    ctx.fillRect(0,0,W,H);
+
+    ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--grid') || '#0a4d1f';
+    ctx.lineWidth = 2;
+    const cell = W/N;
+    for(let i=1;i<N;i++){
+      ctx.beginPath(); ctx.moveTo(i*cell,0); ctx.lineTo(i*cell,H); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0,i*cell); ctx.lineTo(W,i*cell); ctx.stroke();
+    }
+
+    // valid dots
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    const moves = validMoves(turn);
+    for(const [r,c] of moves){
+      ctx.beginPath();
+      ctx.arc(c*cell+cell/2, r*cell+cell/2, cell*0.09, 0, Math.PI*2);
+      ctx.fill();
+    }
+
+    // discs
+    for(let r=0;r<N;r++) for(let c=0;c<N;c++){
+      if(board[r][c]===EMPTY) continue;
+      const col = board[r][c]===BLACK ? '#000' : '#fff';
+      // shadow
+      ctx.beginPath(); ctx.fillStyle='rgba(0,0,0,.25)';
+      ctx.arc(c*cell+cell/2+cell*0.03, r*cell+cell/2+cell*0.03, cell*0.36, 0, Math.PI*2); ctx.fill();
+      // disc
+      ctx.beginPath(); ctx.fillStyle=col;
+      ctx.arc(c*cell+cell/2, r*cell+cell/2, cell*0.36, 0, Math.PI*2); ctx.fill();
+      // ring
+      ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = Math.max(1.5, cell*0.02); ctx.stroke();
+      if(board[r][c]===WHITE){
+        ctx.beginPath(); ctx.strokeStyle='rgba(255,255,255,.5)'; ctx.lineWidth=Math.max(1, cell*0.015);
+        ctx.arc(c*cell+cell/2, r*cell+cell/2, cell*0.28, 0, Math.PI*2); ctx.stroke();
+      }
+    }
+
+    if(flash){ ctx.fillStyle='rgba(255,255,255,.08)'; ctx.fillRect(0,0,W,H); }
+  }
+
+  function syncFromUI(){
+    vsCPU = (opponentSel.value === 'cpu');
+    humanColor = parseInt(humanColorSel.value,10);
+    cpuColor = humanColor===BLACK?WHITE:BLACK;
+    level = parseInt(levelSel.value,10);
+  }
+
+  opponentSel.addEventListener('change', ()=>{ syncFromUI(); reset(); });
+  humanColorSel.addEventListener('change', ()=>{ syncFromUI(); reset(); });
+  levelSel.addEventListener('change', ()=>{ syncFromUI(); reset(); });
+  newBtn.addEventListener('click', ()=>{ syncFromUI(); reset(); });
+
+  syncFromUI();
+  reset();
+
+  // Keep canvas crisp & responsive
+  function resize(){
+    const rect = cv.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio||1, 3);
+    const w = Math.floor(rect.width * dpr);
+    const h = Math.floor(rect.height * dpr);
+    if(cv.width!==w || cv.height!==h){ cv.width=w; cv.height=h; draw(); }
+  }
+  new ResizeObserver(resize).observe(cv);
+  window.addEventListener('orientationchange', resize);
+  window.addEventListener('resize', resize);
+})();
+</script>
+</body>
+</html>
